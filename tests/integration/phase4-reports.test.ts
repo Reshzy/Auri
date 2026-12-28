@@ -249,6 +249,50 @@ describe.skipIf(!runLive)("Phase 4 report integration (live Postgres)", () => {
     expect(edited.entry.accomplishments).toContain("After reopen");
   });
 
+  it("erases times when a worked day becomes absent, and keeps a cleared day clear", async () => {
+    const created = await ReportPeriodService.create(userA, {
+      year: 2026,
+      month: 6,
+      periodKind: "FIRST_HALF",
+    });
+    const reportId = created.report.id;
+    const workday = created.entries.find((e) => e.classification === "workday")!;
+    const worked = {
+      classification: "workday" as const,
+      classificationLabel: null,
+      amArrival: "07:00",
+      amDeparture: "12:00",
+      pmArrival: "13:00",
+      pmDeparture: "18:00",
+      undertimeOverrideMinutes: null,
+      accomplishments: ["Work item"],
+      remarks: null,
+    };
+    const blankTimes = {
+      amArrival: null,
+      amDeparture: null,
+      pmArrival: null,
+      pmDeparture: null,
+      workedMinutes: 0,
+    };
+
+    const saved = await DailyEntryService.save(userA, reportId, workday.id, worked);
+    expect(saved.validation.totalWorkedMinutes).toBe(600);
+
+    const absent = await DailyEntryService.save(userA, reportId, workday.id, {
+      ...worked,
+      classification: "absent",
+      classificationLabel: "ABSENT",
+    });
+    expect(absent.entry).toMatchObject(blankTimes);
+    expect(absent.validation.totalWorkedMinutes).toBe(0);
+
+    await DailyEntryService.save(userA, reportId, workday.id, worked);
+    await DailyEntryService.clear(userA, reportId, workday.id);
+    const reloaded = await ReportPeriodService.get(userA, reportId);
+    expect(reloaded.entries.find((e) => e.id === workday.id)).toMatchObject(blankTimes);
+  });
+
   it("isolates reports across users", async () => {
     const aReport = await ReportPeriodService.create(userA, {
       year: 2025,

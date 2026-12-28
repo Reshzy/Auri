@@ -13,11 +13,14 @@ import {
   copyPreviousWorkdayAction,
   saveDailyEntryAction,
 } from "@/features/reports/actions";
+import {
+  clockForEditor,
+  mapSavedEntry,
+  type EditorEntry,
+} from "@/features/reports/editor-entry";
 import { ReportStatusActions } from "@/features/reports/report-status-actions";
 import { GenerateFilesButton } from "@/features/exports/generate-files-button";
 import { ValidationSummary } from "@/features/reports/validation-summary";
-import { formatDtrClock } from "@/lib/reports/dtr-format";
-import { pgTimeToHhmm } from "@/lib/reports/pg-time";
 import { weekdayLabelForYmd } from "@/lib/dates/period";
 import type { DayClassification } from "@/lib/reports/classify";
 import {
@@ -25,26 +28,11 @@ import {
   formatPeriodLabel,
   formatStatus,
 } from "@/lib/reports/labels";
-import { formatTotalHoursLabel } from "@/lib/reports/totals";
+import { formatTotalHoursLabel, sumWorkedMinutes } from "@/lib/reports/totals";
 import { cn } from "@/lib/utils";
 import type { ReportValidationResult } from "@/server/services/report-validation";
 
-export type EditorEntry = {
-  id: string;
-  workDate: string;
-  classification: DayClassification;
-  classificationLabel: string | null;
-  amArrival: string | null;
-  amDeparture: string | null;
-  pmArrival: string | null;
-  pmDeparture: string | null;
-  workedMinutes: number;
-  calculatedUndertimeMinutes: number;
-  undertimeOverrideMinutes: number | null;
-  accomplishments: string[];
-  remarks: string | null;
-  isComplete: boolean;
-};
+export type { EditorEntry };
 
 export type EditorReport = {
   id: string;
@@ -68,10 +56,6 @@ type DayForm = {
   accomplishments: string[];
   remarks: string;
 };
-
-function clockForEditor(value: string | null | undefined): string {
-  return formatDtrClock(pgTimeToHhmm(value) ?? value ?? "");
-}
 
 function entryToForm(entry: EditorEntry): DayForm {
   return {
@@ -140,50 +124,6 @@ function loadFormForEntry(
   return { form: entryToForm(entry), restoredFailed: false };
 }
 
-function mapSavedEntry(
-  saved: Record<string, unknown>,
-  fallback: EditorEntry,
-): EditorEntry {
-  const amArrival = clockForEditor(
-    pgTimeToHhmm((saved.amArrival as string | null) ?? fallback.amArrival),
-  );
-  const amDeparture = clockForEditor(
-    pgTimeToHhmm((saved.amDeparture as string | null) ?? fallback.amDeparture),
-  );
-  const pmArrival = clockForEditor(
-    pgTimeToHhmm((saved.pmArrival as string | null) ?? fallback.pmArrival),
-  );
-  const pmDeparture = clockForEditor(
-    pgTimeToHhmm((saved.pmDeparture as string | null) ?? fallback.pmDeparture),
-  );
-  return {
-    id: String(saved.id ?? fallback.id),
-    workDate: String(saved.workDate ?? fallback.workDate),
-    classification:
-      (saved.classification as DayClassification) ?? fallback.classification,
-    classificationLabel:
-      (saved.classificationLabel as string | null | undefined) ??
-      fallback.classificationLabel,
-    amArrival,
-    amDeparture,
-    pmArrival,
-    pmDeparture,
-    workedMinutes: Number(saved.workedMinutes ?? fallback.workedMinutes),
-    calculatedUndertimeMinutes: Number(
-      saved.calculatedUndertimeMinutes ?? fallback.calculatedUndertimeMinutes,
-    ),
-    undertimeOverrideMinutes:
-      saved.undertimeOverrideMinutes === undefined
-        ? fallback.undertimeOverrideMinutes
-        : (saved.undertimeOverrideMinutes as number | null),
-    accomplishments: Array.isArray(saved.accomplishments)
-      ? (saved.accomplishments as string[])
-      : fallback.accomplishments,
-    remarks: (saved.remarks as string | null | undefined) ?? fallback.remarks,
-    isComplete: Boolean(saved.isComplete ?? fallback.isComplete),
-  };
-}
-
 export function DailyEditor({
   userId,
   report,
@@ -229,13 +169,16 @@ export function DailyEditor({
   const [confirmClear, setConfirmClear] = useState(false);
   const [includeOverrideOnCopy, setIncludeOverrideOnCopy] = useState(false);
   const revisionRef = useRef(0);
+  /** Counts local edits per entry, so a save response never overwrites newer edits. */
+  const editVersionsRef = useRef<Record<string, number>>({});
+  const selectedIdRef = useRef(selected?.id ?? null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [, startTransition] = useTransition();
 
   const selectedIndex = selected ? entries.findIndex((e) => e.id === selected.id) : -1;
 
   const totalsLabel = useMemo(
-    () => formatTotalHoursLabel(entries.reduce((sum, e) => sum + e.workedMinutes, 0)),
+    () => formatTotalHoursLabel(sumWorkedMinutes(entries)),
     [entries],
   );
 
@@ -243,6 +186,7 @@ export function DailyEditor({
     const entry = entries.find((e) => e.workDate === workDate);
     if (!entry) return;
     setSelectedDate(workDate);
+    selectedIdRef.current = entry.id;
     const loaded = loadFormForEntry(userId, report.id, entry);
     setForm(loaded.form);
     setConfirmClear(false);
@@ -255,11 +199,39 @@ export function DailyEditor({
     }
   }
 
+  function editVersion(entryId: string) {
+    return editVersionsRef.current[entryId] ?? 0;
+  }
+
+  /** Drop the queued autosave and ignore responses from saves already in flight. */
+  function supersedePendingSaves() {
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    revisionRef.current += 1;
+  }
+
+  function applySavedEntry(
+    saved: EditorEntry,
+    versionAtRequest: number,
+    savedAt: string | undefined,
+  ) {
+    setEntries((prev) => prev.map((e) => (e.id === saved.id ? saved : e)));
+    if (editVersion(saved.id) !== versionAtRequest) return;
+    clearPendingStorage(userId, report.id, saved.id);
+    if (selectedIdRef.current !== saved.id) return;
+    setForm(entryToForm(saved));
+    setSaveState("saved");
+    setSaveError(null);
+    setLastSavedAt(savedAt ?? null);
+  }
+
   async function saveForm(entryId: string, next: DayForm) {
     if (readOnly) return;
     const revision = ++revisionRef.current;
-    setSaveState("saving");
-    setSaveError(null);
+    const version = editVersion(entryId);
+    if (selectedIdRef.current === entryId) {
+      setSaveState("saving");
+      setSaveError(null);
+    }
 
     const overrideRaw = next.undertimeOverride.trim();
     const payload = {
@@ -286,22 +258,21 @@ export function DailyEditor({
     }
 
     if (!result.ok || !result.entry) {
+      // Newer edits are already in pending storage and have their own save queued.
+      if (editVersion(entryId) !== version) return;
+      writePending(userId, report.id, entryId, next);
+      if (selectedIdRef.current !== entryId) return;
       setSaveState("failed");
       setSaveError(result.error ?? "Save failed.");
-      writePending(userId, report.id, entryId, next);
       return;
     }
 
     const current = entries.find((e) => e.id === entryId);
     if (!current) return;
     const saved = mapSavedEntry(result.entry as Record<string, unknown>, current);
-    setEntries((prev) => prev.map((e) => (e.id === entryId ? saved : e)));
-    setForm(entryToForm(saved));
-    setSaveState("saved");
-    setLastSavedAt(result.savedAt ?? null);
+    applySavedEntry(saved, version, result.savedAt);
     if (result.reportStatus) setStatus(result.reportStatus);
     if (result.validation) setValidation(result.validation as ReportValidationResult);
-    clearPendingStorage(userId, report.id, entryId);
   }
 
   async function onApplyPresets(presetIds: string[]) {
@@ -323,6 +294,7 @@ export function DailyEditor({
     setPresetMessage(null);
     setSaveState("saving");
     const revision = ++revisionRef.current;
+    const version = editVersion(selected.id);
     const result = await applyPresetsToDailyEntryAction({
       reportId: report.id,
       entryId: selected.id,
@@ -345,13 +317,9 @@ export function DailyEditor({
     }
 
     const saved = mapSavedEntry(result.entry as Record<string, unknown>, selected);
-    setEntries((prev) => prev.map((e) => (e.id === selected.id ? saved : e)));
-    setForm(entryToForm(saved));
-    setSaveState("saved");
-    setLastSavedAt(result.savedAt ?? null);
+    applySavedEntry(saved, version, result.savedAt);
     if (result.reportStatus) setStatus(result.reportStatus);
     if (result.validation) setValidation(result.validation as ReportValidationResult);
-    clearPendingStorage(userId, report.id, selected.id);
 
     if (result.presetsUsage?.length) {
       setPresets((prev) =>
@@ -383,6 +351,7 @@ export function DailyEditor({
 
   function queueSave(next: DayForm, entryId: string) {
     if (readOnly) return;
+    editVersionsRef.current[entryId] = editVersion(entryId) + 1;
     setForm(next);
     setSaveState("unsaved");
     writePending(userId, report.id, entryId, next);
@@ -406,6 +375,10 @@ export function DailyEditor({
 
   async function onCopy() {
     if (!selected || readOnly) return;
+    // Copy keeps the saved classification, so store a just-changed one first.
+    if (saveState === "unsaved") await saveForm(selected.id, form);
+    supersedePendingSaves();
+    const version = editVersion(selected.id);
     setSaveState("saving");
     const result = await copyPreviousWorkdayAction({
       reportId: report.id,
@@ -418,16 +391,14 @@ export function DailyEditor({
       return;
     }
     const saved = mapSavedEntry(result.entry as Record<string, unknown>, selected);
-    setEntries((prev) => prev.map((e) => (e.id === selected.id ? saved : e)));
-    setForm(entryToForm(saved));
-    setSaveState("saved");
-    setLastSavedAt(result.savedAt ?? null);
+    applySavedEntry(saved, version, result.savedAt);
     if (result.validation) setValidation(result.validation as ReportValidationResult);
-    clearPendingStorage(userId, report.id, selected.id);
   }
 
   async function onClear() {
     if (!selected || readOnly) return;
+    supersedePendingSaves();
+    const version = editVersion(selected.id);
     setSaveState("saving");
     const result = await clearDailyEntryAction({
       reportId: report.id,
@@ -439,12 +410,9 @@ export function DailyEditor({
       return;
     }
     const saved = mapSavedEntry(result.entry as Record<string, unknown>, selected);
-    setEntries((prev) => prev.map((e) => (e.id === selected.id ? saved : e)));
-    setForm(entryToForm(saved));
-    setSaveState("saved");
+    applySavedEntry(saved, version, result.savedAt);
     setConfirmClear(false);
     if (result.validation) setValidation(result.validation as ReportValidationResult);
-    clearPendingStorage(userId, report.id, selected.id);
   }
 
   function goRelative(delta: number) {
@@ -813,7 +781,7 @@ export function DailyEditor({
             reportId={report.id}
             validation={{
               ...validation,
-              totalWorkedMinutes: entries.reduce((sum, e) => sum + e.workedMinutes, 0),
+              totalWorkedMinutes: sumWorkedMinutes(entries),
               incompleteCount: entries.filter((e) => !e.isComplete).length,
             }}
           />

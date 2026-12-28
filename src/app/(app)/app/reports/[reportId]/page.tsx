@@ -10,7 +10,7 @@ import { ValidationSummary } from "@/features/reports/validation-summary";
 import { DatabaseUnavailable } from "@/components/ui/unavailable-state";
 import { hasDatabaseUrl } from "@/lib/env";
 import { formatPeriodKind, formatPeriodLabel, formatStatus } from "@/lib/reports/labels";
-import { formatTotalHoursLabel } from "@/lib/reports/totals";
+import { formatTotalHoursLabel, sumWorkedMinutes } from "@/lib/reports/totals";
 import { ExportHistoryService } from "@/server/services/export-history-service";
 import { ReportPeriodService } from "@/server/services/report-period-service";
 
@@ -49,9 +49,7 @@ export default async function ReportDetailPage({
   );
   const readOnly =
     loaded.report.status === "finalized" || loaded.report.status === "archived";
-  const total = formatTotalHoursLabel(
-    loaded.entries.reduce((sum, e) => sum + e.workedMinutes, 0),
-  );
+  const total = formatTotalHoursLabel(sumWorkedMinutes(loaded.entries));
   const history = await ExportHistoryService.listForReport(user.id, reportId, {
     limit: 50,
   });

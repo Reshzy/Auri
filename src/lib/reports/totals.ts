@@ -1,3 +1,5 @@
+import { isNonWorkClassification, type DayClassification } from "@/lib/reports/classify";
+
 /** Format aggregated worked minutes for DTR-style labels. */
 
 export type TimeLabelFormatOptions = {
@@ -24,8 +26,15 @@ export function formatTotalHoursLabel(
   return `${hours} HRS ${minutes} MINS`;
 }
 
+/** Non-work days never count, even if an older save left hours on them. */
 export function sumWorkedMinutes(
-  entries: ReadonlyArray<{ workedMinutes: number }>,
+  entries: ReadonlyArray<{ classification: string; workedMinutes: number }>,
 ): number {
-  return entries.reduce((sum, entry) => sum + entry.workedMinutes, 0);
+  return entries.reduce(
+    (sum, entry) =>
+      isNonWorkClassification(entry.classification as DayClassification)
+        ? sum
+        : sum + entry.workedMinutes,
+    0,
+  );
 }

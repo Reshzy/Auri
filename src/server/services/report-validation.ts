@@ -6,6 +6,7 @@ import type {
 } from "@/db/dal/snapshots";
 import { isNonWorkClassification, type DayClassification } from "@/lib/reports/classify";
 import { normalizeAndValidateDayTimes } from "@/lib/reports/time";
+import { sumWorkedMinutes } from "@/lib/reports/totals";
 import type { TemplateAvailabilityItem } from "@/lib/templates/availability-types";
 
 export type ValidationSeverity = "error" | "warning" | "info";
@@ -125,12 +126,10 @@ export function validateReport(input: ReportValidationInput): ReportValidationRe
 
   let incompleteCount = 0;
   let invalidCount = 0;
-  let totalWorkedMinutes = 0;
+  const totalWorkedMinutes = sumWorkedMinutes(input.entries);
   const today = todayYmdManila();
 
   for (const entry of input.entries) {
-    totalWorkedMinutes += entry.workedMinutes;
-
     const times = normalizeAndValidateDayTimes({
       amArrival: entry.amArrival,
       amDeparture: entry.amDeparture,

@@ -35,6 +35,36 @@ export function recalculateDailyEntry(input: {
   weekdayRules: WeekdayRules;
   update: DailyEntryUpdateInput;
 }): RecalculatedEntry {
+  const { classification, accomplishments } = input.update;
+  const classificationLabel = input.update.classificationLabel ?? null;
+  const remarks = input.update.remarks ?? null;
+
+  // Non-work days never hold times or hours, so times left over from a workday are erased.
+  if (isNonWorkClassification(classification)) {
+    const noSession = { arrival: null, departure: null };
+    return {
+      classification,
+      classificationLabel,
+      amArrival: null,
+      amDeparture: null,
+      pmArrival: null,
+      pmDeparture: null,
+      workedMinutes: 0,
+      calculatedUndertimeMinutes: 0,
+      undertimeOverrideMinutes: null,
+      accomplishments,
+      remarks,
+      isComplete: computeEntryCompleteness({
+        classification,
+        classificationLabel,
+        am: noSession,
+        pm: noSession,
+        accomplishments,
+      }),
+      issues: [],
+    };
+  }
+
   const times = normalizeAndValidateDayTimes({
     amArrival: input.update.amArrival,
     amDeparture: input.update.amDeparture,
@@ -42,10 +72,6 @@ export function recalculateDailyEntry(input: {
     pmDeparture: input.update.pmDeparture,
   });
 
-  const classification = input.update.classification;
-  const classificationLabel = input.update.classificationLabel ?? null;
-  const accomplishments = input.update.accomplishments;
-  const remarks = input.update.remarks ?? null;
   const undertimeOverrideMinutes = input.update.undertimeOverrideMinutes ?? null;
 
   const am = { arrival: times.amArrival, departure: times.amDeparture };
@@ -76,11 +102,6 @@ export function recalculateDailyEntry(input: {
     scheduled,
     undertimeOverrideMinutes,
   });
-
-  // Non-work days clear times for storage consistency when omitting is allowed
-  if (isNonWorkClassification(classification) && !am.arrival && !pm.arrival) {
-    // keep null times
-  }
 
   const isComplete = computeEntryCompleteness({
     classification,

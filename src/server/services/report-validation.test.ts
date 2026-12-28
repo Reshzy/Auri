@@ -127,6 +127,42 @@ describe("validateReport", () => {
     expect(result.ready).toBe(true);
   });
 
+  it("excludes stale hours saved on a non-work day from the total", () => {
+    const result = validateReport({
+      report: {
+        id: "r1",
+        startDate: "2026-08-03",
+        endDate: "2026-08-03",
+        status: "draft",
+        createdAt: "2026-08-01T00:00:00.000Z",
+        snapshotsRefreshedAt: null,
+        profileSnapshot: profile,
+        scheduleSnapshot: schedule,
+        signatorySnapshot: signatories,
+      },
+      entries: [
+        {
+          id: "e1",
+          workDate: "2026-08-03",
+          classification: "absent",
+          classificationLabel: "ABSENT",
+          amArrival: "07:00",
+          amDeparture: "12:00",
+          pmArrival: "13:00",
+          pmDeparture: "18:00",
+          workedMinutes: 600,
+          calculatedUndertimeMinutes: 0,
+          undertimeOverrideMinutes: null,
+          accomplishments: [],
+          remarks: null,
+          isComplete: true,
+        },
+      ],
+      templates,
+    });
+    expect(result.totalWorkedMinutes).toBe(0);
+  });
+
   it("warns on manual undertime override", () => {
     const result = validateReport({
       report: {

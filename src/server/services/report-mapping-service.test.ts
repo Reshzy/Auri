@@ -209,6 +209,28 @@ describe("ReportMappingService", () => {
     expect(tokens.total_hours_label).toBe("10 HRS");
   });
 
+  it("excludes stale hours saved on a non-work day from the total", () => {
+    const payload = ReportMappingService.buildPayload(
+      baseInput([
+        {
+          workDate: "2026-08-03",
+          classification: "absent",
+          classificationLabel: "ABSENT",
+          amArrival: "07:00",
+          amDeparture: "12:00",
+          pmArrival: "13:00",
+          pmDeparture: "18:00",
+          workedMinutes: 600,
+          calculatedUndertimeMinutes: 0,
+          undertimeOverrideMinutes: null,
+          accomplishments: [],
+          remarks: null,
+        },
+      ]),
+    );
+    expect(payload.totalWorkedMinutes).toBe(0);
+  });
+
   it("maps four signatories and preserves casing / unicode / xml-sensitive text", () => {
     const input = baseInput([
       {
